@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<!--
+  MUSCLE UP PLANNER — VUE SPECTATEUR v2
+  =======================================
+  - Lecture seule, sync Firebase toutes les ~2s
+  - Chrono live synchronisé
+  - Reps réelles + trajectoire projetée
+  - Checkpoints validés visibles
+  - Alarmes relayées depuis l'admin
+-->
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>LIVE — Muscle Up Record</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Bebas+Neue&family=JetBrains+Mono:wght@400;700&family=DM+Sans:wght@300;400;600&display=swap');
+:root{
+  --bg:#080809;--surface:#101013;--surface2:#16161b;--border:#252530;
+  --p1:#3b82f6;--p2:#22c55e;--p3:#f97316;--p4:#ef4444;
+  --gold:#f59e0b;--text:#e8e8f0;--muted:#55556a;
+  --ok:#22c55e;--warn:#f97316;--danger:#ef4444;
+  --font-d:'Bebas Neue',sans-serif;--font-m:'JetBrains Mono',monospace;--font-b:'DM Sans',sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font-family:var(--font-b);overflow-x:hidden;min-height:100vh}
+
+#configOverlay{position:fixed;inset:0;z-index:999;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;gap:16px}
+#configOverlay.hidden{display:none}
+.cfg-title{font-family:var(--font-d);font-size:26px;color:var(--gold);letter-spacing:2px}
+.cfg-sub{font-family:var(--font-m);font-size:10px;color:var(--muted);text-align:center;letter-spacing:1px;max-width:320px;line-height:1.7}
+.cfg-input{width:100%;max-width:340px;background:var(--surface);border:1px solid var(--border);color:var(--text);font-family:var(--font-m);font-size:12px;padding:12px;border-radius:8px;outline:none}
+.cfg-input:focus{border-color:var(--gold)}
+.cfg-btn{background:var(--gold);color:#000;font-family:var(--font-d);font-size:20px;letter-spacing:2px;border:none;border-radius:8px;padding:14px 40px;cursor:pointer;width:100%;max-width:340px}
+
+#connectingOverlay{position:fixed;inset:0;z-index:998;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px}
+#connectingOverlay.hidden{display:none}
+.connecting-title{font-family:var(--font-d);font-size:28px;color:var(--gold);letter-spacing:3px}
+.connecting-sub{font-family:var(--font-m);font-size:11px;color:var(--muted);letter-spacing:2px}
+.spinner{width:48px;height:48px;border:3px solid var(--border);border-top-color:var(--gold);border-radius:50%;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+.header{background:var(--surface);border-bottom:1px solid var(--border);padding:10px 14px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:100;gap:10px}
+.header-title{font-family:var(--font-d);font-size:22px;letter-spacing:2px;color:var(--gold);line-height:1}
+.live-badge{font-family:var(--font-m);font-size:10px;padding:5px 12px;border-radius:20px;letter-spacing:2px;flex-shrink:0;border:1px solid var(--danger);color:var(--danger);display:flex;align-items:center;gap:6px}
+.live-dot{width:7px;height:7px;border-radius:50%;background:var(--danger);animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.7)}}
+.live-badge.off{border-color:var(--muted);color:var(--muted)}
+.live-badge.off .live-dot{background:var(--muted);animation:none}
+
+.chrono-block{background:var(--surface);border-bottom:2px solid var(--border);padding:18px 14px 14px}
+.chrono-label{font-family:var(--font-m);font-size:9px;color:var(--muted);letter-spacing:3px;text-align:center;margin-bottom:4px}
+.chrono-display{font-family:var(--font-d);font-size:clamp(64px,20vw,100px);letter-spacing:4px;line-height:1;text-align:center;transition:color .3s}
+.chrono-display.waiting{color:var(--muted)}
+.chrono-display.running{color:var(--ok)}
+.chrono-display.paused{color:var(--warn)}
+.chrono-display.finished{color:var(--danger);animation:blink .8s infinite}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.3}}
+.chrono-status-lbl{font-family:var(--font-m);font-size:11px;text-align:center;letter-spacing:2px;margin-top:4px;height:16px;transition:color .3s}
+.chrono-progress{height:8px;background:var(--surface2);border-radius:4px;margin:10px 0 0;overflow:hidden;border:1px solid var(--border)}
+.chrono-fill{height:100%;background:var(--ok);border-radius:4px;transition:width 1s linear,background .3s;width:0%}
+.chrono-fill.warn{background:var(--warn)}
+.chrono-fill.danger{background:var(--danger)}
+
+/* Intel bar */
+.intel-bar{display:grid;grid-template-columns:1fr 1fr 1fr;gap:1px;background:var(--border);border-bottom:1px solid var(--border)}
+.intel-cell{background:var(--surface2);padding:9px 8px;text-align:center}
+.intel-val{font-family:var(--font-d);font-size:clamp(18px,4vw,26px);line-height:1}
+.intel-lbl{font-family:var(--font-m);font-size:8px;color:var(--muted);letter-spacing:1px;margin-top:2px}
+.intel-val.ok{color:var(--ok)}.intel-val.warn{color:var(--warn)}.intel-val.danger{color:var(--danger)}.intel-val.neutral{color:var(--text)}
+
+/* Alarm */
+.alarm-banner{display:none;padding:10px 14px;font-family:var(--font-m);font-size:11px;letter-spacing:.5px;align-items:center;gap:10px;border-bottom:1px solid}
+.alarm-banner.visible{display:flex}
+.alarm-banner.warn{background:rgba(249,115,22,.12);color:var(--warn);border-color:var(--warn)}
+.alarm-banner.danger{background:rgba(239,68,68,.12);color:var(--danger);border-color:var(--danger)}
+
+.status-bar{padding:7px 14px;font-family:var(--font-m);font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border)}
+.status-bar.ok{background:rgba(34,197,94,.07);color:var(--ok)}
+.status-bar.warn{background:rgba(249,115,22,.07);color:var(--warn)}
+.status-bar.err{background:rgba(239,68,68,.07);color:var(--danger)}
+
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--border);border-bottom:1px solid var(--border)}
+.metric{background:var(--surface);padding:10px 6px;text-align:center}
+.metric-val{font-family:var(--font-d);font-size:clamp(22px,5vw,36px);line-height:1;color:var(--ok)}
+.metric-val.warn{color:var(--warn)}.metric-val.neutral{color:var(--text)}
+.metric-lbl{font-family:var(--font-m);font-size:8px;color:var(--muted);letter-spacing:1px;margin-top:3px}
+
+.timebar-wrap{padding:10px 14px;background:var(--surface);border-bottom:1px solid var(--border)}
+.timebar-lbl{display:flex;justify-content:space-between;font-family:var(--font-m);font-size:9px;color:var(--muted);margin-bottom:5px}
+.timebar{height:16px;background:var(--surface2);border-radius:3px;overflow:hidden;display:flex;border:1px solid var(--border)}
+.timebar-seg{height:100%;transition:width .5s ease}
+.seg1{background:var(--p1)}.seg2{background:var(--p2)}.seg3{background:var(--p3)}.seg4{background:var(--p4)}
+.seg-free{background:repeating-linear-gradient(45deg,#1a1a22,#1a1a22 3px,#20202a 3px,#20202a 6px)}
+
+/* Checkpoints display */
+.cp-display{padding:12px 14px;background:var(--surface);border-bottom:1px solid var(--border)}
+.section-title{font-family:var(--font-d);font-size:16px;letter-spacing:2px;color:var(--gold);margin-bottom:10px}
+.cp-row{display:flex;gap:8px;flex-wrap:wrap}
+.cp-chip{display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:20px;border:1px solid var(--border);background:var(--surface2);font-family:var(--font-m);font-size:10px;color:var(--muted)}
+.cp-chip.done{border-color:var(--ok);background:rgba(34,197,94,.08);color:var(--ok)}
+.cp-chip.done .cp-chip-dot{background:var(--ok)}
+.cp-chip-dot{width:8px;height:8px;border-radius:50%;background:var(--border);flex-shrink:0}
+
+/* Chart */
+.chart-section{padding:14px;background:var(--surface);border-bottom:1px solid var(--border)}
+.chart-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;flex-wrap:wrap;gap:8px}
+.aggressivity-badge{font-family:var(--font-m);font-size:11px;padding:4px 12px;border-radius:20px;border:1px solid;letter-spacing:1px}
+.aggressivity-badge.aggressive{border-color:var(--danger);color:var(--danger)}
+.aggressivity-badge.balanced{border-color:var(--ok);color:var(--ok)}
+.aggressivity-badge.conservative{border-color:var(--p1);color:var(--p1)}
+.chart-canvas-wrap{position:relative;width:100%;height:180px}
+canvas#fatigueChart{width:100%!important;height:180px!important}
+.chart-legend{display:flex;gap:14px;flex-wrap:wrap;margin-top:8px}
+.legend-item{display:flex;align-items:center;gap:5px;font-family:var(--font-m);font-size:9px;color:var(--muted)}
+.legend-dot{width:10px;height:3px;border-radius:2px}
+
+/* Phase cards */
+.phases-grid{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--border);border-bottom:1px solid var(--border)}
+.phase-card{background:var(--surface);padding:14px 12px;display:flex;flex-direction:column;gap:6px}
+.phase-card.auto{background:repeating-linear-gradient(-45deg,var(--surface),var(--surface) 8px,#0c0c0f 8px,#0c0c0f 16px)}
+.pc-header{display:flex;align-items:center;gap:8px}
+.pc-badge{width:26px;height:26px;border-radius:5px;display:flex;align-items:center;justify-content:center;font-family:var(--font-d);font-size:16px;color:#fff;flex-shrink:0}
+.b1{background:var(--p1)}.b2{background:var(--p2)}.b3{background:var(--p3)}.b4{background:var(--p4)}
+.pc-title{font-family:var(--font-d);font-size:15px;letter-spacing:1px}
+.pc-sub{font-family:var(--font-m);font-size:8px;color:var(--muted);letter-spacing:1px}
+.pc-main-val{font-family:var(--font-d);font-size:clamp(36px,9vw,52px);line-height:1;text-align:center;margin:2px 0}
+.pc-main-lbl{font-family:var(--font-m);font-size:8px;color:var(--muted);text-align:center;letter-spacing:1px}
+.pc-row{display:flex;justify-content:space-between;align-items:center}
+.pc-kv-key{font-family:var(--font-m);font-size:9px;color:var(--muted)}
+.pc-kv-val{font-family:var(--font-m);font-size:11px;font-weight:700}
+.auto-tag{font-family:var(--font-m);font-size:8px;padding:2px 6px;border:1px solid var(--p4);color:var(--p4);border-radius:3px;margin-left:auto}
+
+.table-section{padding:14px;background:var(--surface);border-top:2px solid var(--border)}
+.table-title{font-family:var(--font-d);font-size:18px;color:var(--gold);letter-spacing:2px;margin-bottom:10px}
+.recap-table{width:100%;border-collapse:collapse;font-family:var(--font-m);font-size:10px;display:block;overflow-x:auto}
+.recap-table th{padding:7px 8px;border-bottom:1px solid var(--border);color:var(--muted);letter-spacing:1px;white-space:nowrap;text-align:left}
+.recap-table td{padding:7px 8px;border-bottom:1px solid rgba(37,37,48,.5);white-space:nowrap}
+.phase-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:middle}
+td.hl-green{color:var(--ok);font-weight:700} td.hl-warn{color:var(--warn)}
+.last-sync{text-align:center;padding:10px;font-family:var(--font-m);font-size:9px;color:var(--muted);letter-spacing:1px;border-top:1px solid var(--border)}
+.bottom-safe{height:24px}
+</style>
+</head>
+<body>
+
+<div id="configOverlay">
+  <div class="cfg-title">📡 CONNEXION LIVE</div>
+  <div class="cfg-sub">MÊMES INFOS FIREBASE QUE L'ADMIN</div>
+  <input class="cfg-input" id="cfgApiKey"    placeholder="apiKey"      type="text" autocomplete="off">
+  <input class="cfg-input" id="cfgProjectId" placeholder="projectId"   type="text" autocomplete="off">
+  <input class="cfg-input" id="cfgDbUrl"     placeholder="databaseURL" type="text" autocomplete="off">
+  <button class="cfg-btn" onclick="connectView()">SE CONNECTER</button>
+</div>
+
+<div id="connectingOverlay" class="hidden">
+  <div class="spinner"></div>
+  <div class="connecting-title">CONNEXION…</div>
+  <div class="connecting-sub">SYNCHRONISATION EN COURS</div>
+</div>
+
+<header class="header">
+  <div class="header-title">🏆 MUSCLE UP</div>
+  <div class="live-badge off" id="liveBadge">
+    <span class="live-dot"></span><span id="liveBadgeTxt">HORS LIGNE</span>
+  </div>
+</header>
+
+<div class="chrono-block">
+  <div class="chrono-label">TEMPS RESTANT</div>
+  <div class="chrono-display waiting" id="chronoDisplay">1:00:00</div>
+  <div class="chrono-status-lbl" id="chronoStatusLbl" style="color:var(--muted)">EN ATTENTE</div>
+  <div class="chrono-progress"><div class="chrono-fill" id="chronoFill"></div></div>
+</div>
+
+<div class="intel-bar">
+  <div class="intel-cell"><div class="intel-val neutral" id="iRealReps">—</div><div class="intel-lbl">REPS RÉELLES</div></div>
+  <div class="intel-cell"><div class="intel-val neutral" id="iMinViable">—</div><div class="intel-lbl">R/MIN NÉCESSAIRE</div></div>
+  <div class="intel-cell"><div class="intel-val neutral" id="iTrajectory">—</div><div class="intel-lbl">TRAJECTOIRE</div></div>
+</div>
+
+<div class="alarm-banner" id="alarmBanner">
+  <span style="font-size:18px;flex-shrink:0">⚠</span>
+  <span id="alarmMsg">—</span>
+</div>
+
+<div class="status-bar ok" id="statusBar">
+  <span id="statusIcon">✓</span><span id="statusMsg">En attente de synchronisation…</span>
+</div>
+
+<div class="metrics">
+  <div class="metric"><div class="metric-val" id="mTotalReps">—</div><div class="metric-lbl">TOTAL PLAN</div></div>
+  <div class="metric"><div class="metric-val" id="mMarge">—</div><div class="metric-lbl">SUR RECORD</div></div>
+  <div class="metric"><div class="metric-val neutral" id="mMin">—</div><div class="metric-lbl">MIN PLAN</div></div>
+  <div class="metric"><div class="metric-val" id="mMargeT">—</div><div class="metric-lbl">MARGE(s)</div></div>
+</div>
+
+<div class="timebar-wrap">
+  <div class="timebar-lbl"><span>0:00</span><span id="tbTime">—</span><span>1:00:00</span></div>
+  <div class="timebar">
+    <div class="timebar-seg seg1" id="seg1" style="width:0%"></div>
+    <div class="timebar-seg seg2" id="seg2" style="width:0%"></div>
+    <div class="timebar-seg seg3" id="seg3" style="width:0%"></div>
+    <div class="timebar-seg seg4" id="seg4" style="width:0%"></div>
+    <div class="timebar-seg seg-free" id="segFree" style="width:100%"></div>
+  </div>
+</div>
+
+<div class="cp-display">
+  <div class="section-title">✓ CHECKPOINTS</div>
+  <div class="cp-row" id="cpRow">
+    <div class="cp-chip"><span class="cp-chip-dot"></span>P1 —</div>
+    <div class="cp-chip"><span class="cp-chip-dot"></span>P2 —</div>
+    <div class="cp-chip"><span class="cp-chip-dot"></span>P3 —</div>
+    <div class="cp-chip"><span class="cp-chip-dot"></span>P4 —</div>
+  </div>
+</div>
+
+<div class="chart-section">
+  <div class="chart-header">
+    <div class="section-title" style="margin-bottom:0">📈 COURBE DE CHARGE</div>
+    <div class="aggressivity-badge balanced" id="aggressBadge">ÉQUILIBRÉ</div>
+  </div>
+  <div class="chart-canvas-wrap">
+    <canvas id="fatigueChart"></canvas>
+  </div>
+  <div class="chart-legend">
+    <div class="legend-item"><div class="legend-dot" style="background:var(--p1)"></div>Plan (r/min)</div>
+    <div class="legend-item"><div class="legend-dot" style="background:var(--ok)"></div>Réel (r/min)</div>
+    <div class="legend-item"><div class="legend-dot" style="background:var(--warn);opacity:.5"></div>Seuil minimum</div>
+  </div>
+</div>
+
+<div class="phases-grid">
+  <div class="phase-card">
+    <div class="pc-header"><div class="pc-badge b1">1</div><div><div class="pc-title" style="color:var(--p1)">×4</div><div class="pc-sub">FRAIS</div></div></div>
+    <div class="pc-main-val" style="color:var(--p1)" id="v_s4">—</div><div class="pc-main-lbl">SÉRIES</div>
+    <div class="pc-row"><span class="pc-kv-key">REPS</span><span class="pc-kv-val" id="v_p1r">—</span></div>
+    <div class="pc-row"><span class="pc-kv-key">PAUSE</span><span class="pc-kv-val" id="v_p1p">—</span></div>
+    <div class="pc-row"><span class="pc-kv-key">DURÉE</span><span class="pc-kv-val" id="v_p1t">—</span></div>
+  </div>
+  <div class="phase-card">
+    <div class="pc-header"><div class="pc-badge b2">2</div><div><div class="pc-title" style="color:var(--p2)">×3</div><div class="pc-sub">FATIGUE</div></div></div>
+    <div class="pc-main-val" style="color:var(--p2)" id="v_s3">—</div><div class="pc-main-lbl">SÉRIES</div>
+    <div class="pc-row"><span class="pc-kv-key">REPS</span><span class="pc-kv-val" id="v_p2r">—</span></div>
+    <div class="pc-row"><span class="pc-kv-key">PAUSE</span><span class="pc-kv-val" id="v_p2p">—</span></div>
+    <div class="pc-row"><span class="pc-kv-key">DURÉE</span><span class="pc-kv-val" id="v_p2t">—</span></div>
+  </div>
+  <div class="phase-card">
+    <div class="pc-header"><div class="pc-badge b3">3</div><div><div class="pc-title" style="color:var(--p3)">×2</div><div class="pc-sub">ÉPUISEMENT</div></div></div>
+    <div class="pc-main-val" style="color:var(--p3)" id="v_s2">—</div><div class="pc-main-lbl">SÉRIES</div>
+    <div class="pc-row"><span class="pc-kv-key">REPS</span><span class="pc-kv-val" id="v_p3r">—</span></div>
+    <div class="pc-row"><span class="pc-kv-key">PAUSE</span><span class="pc-kv-val" id="v_p3p">—</span></div>
+    <div class="pc-row"><span class="pc-kv-key">DURÉE</span><span class="pc-kv-val" id="v_p3t">—</span></div>
+  </div>
+  <div class="phase-card auto">
+    <div class="pc-header"><div class="pc-badge b4">4</div><div><div class="pc-title" style="color:var(--p4)">×1</div><div class="pc-sub">FOND</div></div><span class="auto-tag">AUTO</span></div>
+    <div class="pc-main-val" style="color:var(--p4)" id="v_s1">—</div><div class="pc-main-lbl">SÉRIES AUTO</div>
+    <div class="pc-row"><span class="pc-kv-key">REPS</span><span class="pc-kv-val" id="v_p4r">—</span></div>
+    <div class="pc-row"><span class="pc-kv-key">PAUSE</span><span class="pc-kv-val" id="v_p4p">—</span></div>
+    <div class="pc-row"><span class="pc-kv-key">DURÉE</span><span class="pc-kv-val" id="v_p4t">—</span></div>
+  </div>
+</div>
+
+<div class="table-section">
+  <div class="table-title">RÉCAPITULATIF</div>
+  <table class="recap-table">
+    <thead><tr><th>PH</th><th>SÉR</th><th>R/S</th><th>PAUSE</th><th>REPS</th><th>DURÉE</th><th>∑REPS</th><th>∑TEMPS</th></tr></thead>
+    <tbody id="tBody"></tbody>
+  </table>
+</div>
+<div class="last-sync">Dernière sync : <span id="lastSync">—</span></div>
+<div class="bottom-safe"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getDatabase, ref, onValue } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+
+const TARGET=405,RECORD=402,TOTAL_TIME=3600,REP_DUR=2.5;
+let chronoRaf=null, remoteState='stopped', remoteStartTs=null, remoteElapsed=0;
+let lastData=null;
+let chartInstance=null;
+
+const el=id=>document.getElementById(id);
+const fmtS=s=>{const m=Math.floor(s/60),ss=Math.floor(s%60);return m+':'+(ss+'').padStart(2,'0')};
+const serDur=(rps,p)=>rps*REP_DUR+p;
+const phDur=(n,rps,p)=>n*serDur(rps,p);
+
+function loadConfig(){try{return JSON.parse(localStorage.getItem('mup_firebase_cfg'));}catch{return null;}}
+function saveLocalCfg(c){localStorage.setItem('mup_firebase_cfg',JSON.stringify(c));}
+
+window.connectView=function(){
+  const apiKey=el('cfgApiKey').value.trim(),projectId=el('cfgProjectId').value.trim(),dbUrl=el('cfgDbUrl').value.trim();
+  if(!apiKey||!projectId||!dbUrl)return;
+  saveLocalCfg({apiKey,projectId,dbUrl});
+  el('configOverlay').classList.add('hidden');
+  el('connectingOverlay').classList.remove('hidden');
+  startFirebase({apiKey,projectId,dbUrl});
+};
+
+function startFirebase(cfg){
+  try{
+    const app=initializeApp({apiKey:cfg.apiKey,authDomain:cfg.projectId+'.firebaseapp.com',databaseURL:cfg.dbUrl,projectId:cfg.projectId,storageBucket:cfg.projectId+'.appspot.com'});
+    const db=getDatabase(app);
+    onValue(ref(db,'muscleup'),snap=>{
+      el('connectingOverlay').classList.add('hidden');
+      const d=snap.val(); if(!d)return;
+      setLive(true);
+      el('lastSync').textContent=new Date().toLocaleTimeString('fr-FR');
+      lastData=d;
+      renderPlan(d);
+      renderCheckpoints(d.checkpoints||[]);
+      applyChronoFromRemote(d.chrono);
+      updateIntel(d);
+      if(!chartInstance) buildChart(d);
+      else updateChart(d);
+    },err=>{setLive(false);console.error(err);});
+  }catch(e){el('connectingOverlay').classList.add('hidden');setLive(false);console.error(e);}
+}
+
+const saved=loadConfig();
+if(saved){el('configOverlay').classList.add('hidden');el('connectingOverlay').classList.remove('hidden');startFirebase(saved);}
+
+function setLive(on){
+  const b=el('liveBadge');
+  b.className='live-badge'+(on?'':' off');
+  el('liveBadgeTxt').textContent=on?'LIVE':'HORS LIGNE';
+}
+
+function calc(d){
+  const{s4,p1,s3,p2,s2,p3,p4}=d;
+  const d1=phDur(s4,4,p1),d2=phDur(s3,3,p2),d3=phDur(s2,2,p3);
+  const reps123=s4*4+s3*3+s2*2,tUsed=d1+d2+d3,tRem=TOTAL_TIME-tUsed;
+  const sd4=serDur(1,p4),maxS1=tRem>0?Math.floor(tRem/sd4):0;
+  const s1=Math.max(0,Math.min(TARGET-reps123,maxS1));
+  const d4=s1*sd4,totalReps=reps123+s1,totalTime=tUsed+d4;
+  return{s4,p1,s3,p2,s2,p3,p4,s1,d1,d2,d3,d4,totalReps,totalTime,margin:TOTAL_TIME-totalTime};
+}
+
+function renderPlan(d){
+  const c=calc(d);
+  const{s4,p1,s3,p2,s2,p3,p4,s1,d1,d2,d3,d4,totalReps,totalTime,margin}=c;
+  el('mTotalReps').textContent=totalReps;
+  el('mTotalReps').className='metric-val'+(totalReps>=TARGET?'':' warn');
+  el('mMarge').textContent='+'+(totalReps-RECORD);
+  el('mMarge').className='metric-val'+(totalReps-RECORD>=3?'':' warn');
+  el('mMin').textContent=(totalTime/60).toFixed(1);
+  el('mMargeT').textContent=Math.round(margin)+'s';
+  el('mMargeT').className='metric-val'+(margin<60?' warn':'');
+
+  const sb=el('statusBar');
+  if(totalReps<TARGET){sb.className='status-bar err';el('statusIcon').textContent='✗';el('statusMsg').textContent=`Incomplet : ${totalReps} reps`;}
+  else if(margin<60){sb.className='status-bar warn';el('statusIcon').textContent='⚠';el('statusMsg').textContent=`Risqué : marge ${Math.round(margin)}s`;}
+  else{sb.className='status-bar ok';el('statusIcon').textContent='✓';el('statusMsg').textContent=`${totalReps} reps en ${fmtS(totalTime)} — marge ${Math.round(margin)}s`;}
+
+  el('seg1').style.width=(d1/TOTAL_TIME*100).toFixed(2)+'%';
+  el('seg2').style.width=(d2/TOTAL_TIME*100).toFixed(2)+'%';
+  el('seg3').style.width=(d3/TOTAL_TIME*100).toFixed(2)+'%';
+  el('seg4').style.width=(d4/TOTAL_TIME*100).toFixed(2)+'%';
+  el('segFree').style.width=Math.max(0,margin/TOTAL_TIME*100).toFixed(2)+'%';
+  el('tbTime').textContent=fmtS(totalTime);
+
+  el('v_s4').textContent=s4; el('v_p1r').textContent=s4*4+' reps'; el('v_p1p').textContent=p1+'s'; el('v_p1t').textContent=Math.round(d1)+'s';
+  el('v_s3').textContent=s3; el('v_p2r').textContent=s3*3+' reps'; el('v_p2p').textContent=p2+'s'; el('v_p2t').textContent=Math.round(d2)+'s';
+  el('v_s2').textContent=s2; el('v_p3r').textContent=s2*2+' reps'; el('v_p3p').textContent=p3+'s'; el('v_p3t').textContent=Math.round(d3)+'s';
+  el('v_s1').textContent=s1; el('v_p4r').textContent=s1+' reps';   el('v_p4p').textContent=p4+'s'; el('v_p4t').textContent=Math.round(d4)+'s';
+
+  const p1Pct=d1/totalTime;
+  const badge=el('aggressBadge');
+  if(p1Pct>0.50){badge.className='aggressivity-badge aggressive';badge.textContent='AGRESSIF';}
+  else if(p1Pct>0.35){badge.className='aggressivity-badge balanced';badge.textContent='ÉQUILIBRÉ';}
+  else{badge.className='aggressivity-badge conservative';badge.textContent='CONSERVATEUR';}
+
+  const phases=[
+    {lbl:'P1',col:'var(--p1)',series:s4,rps:4,pause:p1,reps:s4*4,dur:d1},
+    {lbl:'P2',col:'var(--p2)',series:s3,rps:3,pause:p2,reps:s3*3,dur:d2},
+    {lbl:'P3',col:'var(--p3)',series:s2,rps:2,pause:p3,reps:s2*2,dur:d3},
+    {lbl:'P4',col:'var(--p4)',series:s1,rps:1,pause:p4,reps:s1,  dur:d4}
+  ];
+  let cr=0,ct=0,rows='';
+  phases.forEach(ph=>{
+    cr+=ph.reps;ct+=ph.dur;
+    rows+=`<tr><td><span class="phase-dot" style="background:${ph.col}"></span>${ph.lbl}</td>
+    <td>${ph.series}</td><td>${ph.rps}</td><td>${ph.pause}s</td><td>${ph.reps}</td>
+    <td>${Math.round(ph.dur)}s</td>
+    <td class="${cr>=RECORD?'hl-green':''}">${cr}</td>
+    <td class="${ct>55*60?'hl-warn':''}">${(ct/60).toFixed(1)}m</td></tr>`;
+  });
+  el('tBody').innerHTML=rows;
+}
+
+function renderCheckpoints(cps){
+  if(!cps||!cps.length)return;
+  const colors=['var(--p1)','var(--p2)','var(--p3)','var(--p4)'];
+  const labels=['FIN P1','FIN P2','FIN P3','FIN P4'];
+  el('cpRow').innerHTML=cps.map((cp,i)=>`
+    <div class="cp-chip ${cp.done?'done':''}">
+      <span class="cp-chip-dot" style="${cp.done?'background:'+colors[i]:''}"></span>
+      ${labels[i]} ${cp.done?`— ${cp.reps} reps @ ${fmtS(cp.time)}`:'—'}
+    </div>`).join('');
+}
+
+function updateIntel(d){
+  const cps=d.checkpoints||[];
+  let realReps=0;
+  cps.forEach(cp=>{if(cp.done&&cp.reps!=null)realReps=cp.reps;});
+
+  const elapsed=remoteState==='running'?(Date.now()-remoteStartTs)/1000:remoteElapsed/1000;
+  const remMin=(TOTAL_TIME-elapsed)/60;
+
+  el('iRealReps').textContent=realReps>0?realReps:'—';
+  el('iRealReps').className='intel-val'+(realReps>=TARGET?' ok':' neutral');
+
+  if(elapsed>10&&remMin>0&&realReps>0){
+    const needed=(TARGET-realReps)/remMin;
+    el('iMinViable').textContent=needed.toFixed(1)+' r/min';
+    el('iMinViable').className='intel-val'+(needed>8?' danger':needed>6?' warn':' ok');
+  }else{el('iMinViable').textContent='—';el('iMinViable').className='intel-val neutral';}
+
+  if(realReps>0&&elapsed>30){
+    const projected=Math.round(realReps/(elapsed/60)*60);
+    el('iTrajectory').textContent=projected+' reps';
+    el('iTrajectory').className='intel-val'+(projected>=TARGET?' ok':projected>=RECORD?' warn':' danger');
+  }else{el('iTrajectory').textContent='—';el('iTrajectory').className='intel-val neutral';}
+
+  // Alarm relay
+  const banner=el('alarmBanner');
+  if(realReps>0&&elapsed>0){
+    const checkTimes=[20*60,30*60,45*60];
+    const checkLabels=['T=20min','T=30min','T=45min'];
+    const checkTargets=[Math.round(TARGET*(20/60)),Math.round(TARGET*(30/60)),Math.round(TARGET*(45/60))];
+    let alarmSet=false;
+    for(let i=checkTimes.length-1;i>=0;i--){
+      if(elapsed>=checkTimes[i]){
+        const needed=checkTargets[i];
+        if(realReps<needed*0.90){
+          banner.className='alarm-banner danger visible';
+          el('alarmMsg').textContent=`⚡ ${checkLabels[i]} : ${realReps} / ${needed} attendues — retard critique de ${needed-realReps} reps.`;
+          alarmSet=true;
+        }else if(realReps<needed*0.97){
+          banner.className='alarm-banner warn visible';
+          el('alarmMsg').textContent=`⚠ ${checkLabels[i]} : ${realReps} / ${needed} attendues — léger retard de ${needed-realReps} reps.`;
+          alarmSet=true;
+        }
+        break;
+      }
+    }
+    if(!alarmSet) banner.className='alarm-banner';
+  }else{banner.className='alarm-banner';}
+}
+
+// Chart
+function buildChart(d){
+  const ctx=el('fatigueChart').getContext('2d');
+  chartInstance=new Chart(ctx,{
+    type:'line',
+    data:{labels:[],datasets:[
+      {label:'Plan (r/min)',data:[],borderColor:'#3b82f6',backgroundColor:'rgba(59,130,246,.1)',tension:.4,fill:true,pointRadius:0,borderWidth:2},
+      {label:'Réel (r/min)',data:[],borderColor:'#22c55e',backgroundColor:'rgba(34,197,94,.08)',tension:.3,fill:false,pointRadius:3,pointBackgroundColor:'#22c55e',borderWidth:2},
+      {label:'Seuil minimum',data:[],borderColor:'rgba(249,115,22,.5)',borderDash:[4,4],fill:false,pointRadius:0,borderWidth:1.5},
+    ]},
+    options:{
+      responsive:true,maintainAspectRatio:false,animation:{duration:300},
+      scales:{
+        x:{ticks:{color:'#55556a',font:{family:'JetBrains Mono',size:9},maxTicksLimit:7},grid:{color:'rgba(255,255,255,.05)'}},
+        y:{ticks:{color:'#55556a',font:{family:'JetBrains Mono',size:9}},grid:{color:'rgba(255,255,255,.05)'},min:0}
+      },
+      plugins:{legend:{display:false},tooltip:{
+        backgroundColor:'#16161b',titleColor:'#e8e8f0',bodyColor:'#55556a',
+        titleFont:{family:'JetBrains Mono',size:10},bodyFont:{family:'JetBrains Mono',size:9},
+      }}
+    }
+  });
+  updateChart(d);
+}
+
+function updateChart(d){
+  if(!chartInstance||!d)return;
+  const c=calc(d);
+  const buckets=12;
+  const planLabels=[],planData=[],minViableData=[];
+  const repsAtTime=s=>{
+    if(s<=c.d1)return Math.floor(s/serDur(4,d.p1))*4;
+    if(s<=c.d1+c.d2)return c.s4*4+Math.floor((s-c.d1)/serDur(3,d.p2))*3;
+    if(s<=c.d1+c.d2+c.d3)return c.s4*4+c.s3*3+Math.floor((s-c.d1-c.d2)/serDur(2,d.p3))*2;
+    return c.s4*4+c.s3*3+c.s2*2+Math.floor((s-c.d1-c.d2-c.d3)/serDur(1,d.p4));
+  };
+  for(let b=1;b<=buckets;b++){
+    const tEnd=b*5*60,tStart=(b-1)*5*60;
+    planLabels.push(b*5+'min');
+    planData.push(+((Math.min(repsAtTime(tEnd),TARGET)-repsAtTime(tStart))/5).toFixed(2));
+    const remR=TARGET-Math.min(repsAtTime(tEnd),TARGET),remM=(TOTAL_TIME-tEnd)/60;
+    minViableData.push(remM>0?+(remR/remM).toFixed(2):0);
+  }
+  const realData=new Array(buckets).fill(null);
+  const cps=d.checkpoints||[];
+  let prevReps=0,prevTime=0;
+  cps.forEach(cp=>{
+    if(cp.done&&cp.reps!=null&&cp.time!=null){
+      const bucket=Math.min(Math.floor(cp.time/(5*60)),buckets-1);
+      const dt=(cp.time-prevTime)/60;
+      if(dt>0) realData[bucket]=+((cp.reps-prevReps)/dt).toFixed(2);
+      prevReps=cp.reps; prevTime=cp.time;
+    }
+  });
+  chartInstance.data.labels=planLabels;
+  chartInstance.data.datasets[0].data=planData;
+  chartInstance.data.datasets[1].data=realData;
+  chartInstance.data.datasets[2].data=minViableData;
+  chartInstance.update('none');
+}
+
+// Chrono
+function applyChronoFromRemote(chrono){
+  if(!chrono)return;
+  remoteState=chrono.state||'stopped';
+  remoteStartTs=chrono.startTs||null;
+  remoteElapsed=chrono.elapsed||0;
+  cancelAnimationFrame(chronoRaf);
+  if(remoteState==='running') chronoLoop();
+  else if(remoteState==='paused') renderChrono(remoteElapsed/1000,'paused');
+  else if(remoteState==='finished') renderChrono(TOTAL_TIME,'finished');
+  else renderChrono(0,'stopped');
+}
+
+function chronoLoop(){
+  const elapsed=(Date.now()-remoteStartTs)/1000;
+  if(elapsed>=TOTAL_TIME){renderChrono(TOTAL_TIME,'finished');return;}
+  renderChrono(elapsed,'running');
+  chronoRaf=requestAnimationFrame(chronoLoop);
+}
+
+function renderChrono(elapsed,state){
+  const rem=Math.max(0,TOTAL_TIME-elapsed);
+  const m=Math.floor(rem/60),s=Math.floor(rem%60);
+  const disp=el('chronoDisplay'),lbl=el('chronoStatusLbl'),fill=el('chronoFill');
+  const pct=elapsed/TOTAL_TIME*100;
+  if(state==='stopped'){disp.textContent='1:00:00';disp.className='chrono-display waiting';lbl.textContent='EN ATTENTE';lbl.style.color='var(--muted)';}
+  else if(state==='running'){disp.textContent=m+':'+(s+'').padStart(2,'0');disp.className='chrono-display running';lbl.textContent='▶ EN COURS';lbl.style.color='var(--ok)';}
+  else if(state==='paused'){disp.textContent=m+':'+(s+'').padStart(2,'0');disp.className='chrono-display paused';lbl.textContent='⏸ PAUSE';lbl.style.color='var(--warn)';}
+  else if(state==='finished'){disp.textContent='0:00';disp.className='chrono-display finished';lbl.textContent='■ TERMINÉ';lbl.style.color='var(--danger)';}
+  fill.style.width=Math.min(100,pct).toFixed(2)+'%';
+  fill.className='chrono-fill'+(pct>90?' danger':pct>75?' warn':'');
+}
+</script>
+</body>
+</html>

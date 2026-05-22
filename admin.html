@@ -1,0 +1,945 @@
+<!DOCTYPE html>
+<!--
+  MUSCLE UP PLANNER — VUE ADMIN v2
+  ==================================
+  Nouveautés v2 :
+  - Rythme minimum viable en live (reps/min nécessaires)
+  - Seuils d'alarme à T=20, T=30, T=45 min
+  - Courbe de fatigue : graphique reps/min prévu vs réel + indicateur agressif/conservateur
+  - Checkpoints : l'admin valide chaque phase terminée → suivi réel vs plan
+  - Firebase sync temps réel
+  - PIN de protection
+  - QR code partage vue spectateur
+
+  LOGIQUE DE CALCUL
+  -----------------
+  Durée rep : 2.5s
+  Durée série : reps × 2.5 + pause
+  Phase 4 (s1) = 405 − (s4×4 + s3×3 + s2×2), auto-calculé
+  Rythme minimum viable : (405 − reps_faites) / (temps_restant_en_min)
+  Trajectoire : reps_faites / temps_écoulé × 60 vs 405
+-->
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>ADMIN — Muscle Up Record</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Bebas+Neue&family=JetBrains+Mono:ital,wght@0,400;0,700;1,400&family=DM+Sans:wght@300;400;600&display=swap');
+:root {
+  --bg:#080809; --surface:#101013; --surface2:#16161b; --border:#252530;
+  --p1:#3b82f6; --p2:#22c55e; --p3:#f97316; --p4:#ef4444;
+  --gold:#f59e0b; --text:#e8e8f0; --muted:#55556a;
+  --ok:#22c55e; --warn:#f97316; --danger:#ef4444; --admin:#a855f7;
+  --font-d:'Bebas Neue',sans-serif; --font-m:'JetBrains Mono',monospace; --font-b:'DM Sans',sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{background:var(--bg);color:var(--text);font-family:var(--font-b);overflow-x:hidden}
+
+/* ── PIN ── */
+#pinOverlay{position:fixed;inset:0;z-index:999;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px}
+#pinOverlay.hidden{display:none}
+.pin-title{font-family:var(--font-d);font-size:30px;letter-spacing:3px;color:var(--admin)}
+.pin-sub{font-family:var(--font-m);font-size:10px;color:var(--muted);letter-spacing:1px}
+.pin-dots{display:flex;gap:12px}
+.pin-dot{width:18px;height:18px;border-radius:50%;border:2px solid var(--border);background:transparent;transition:background .15s,border-color .15s}
+.pin-dot.filled{background:var(--admin);border-color:var(--admin)}
+.pin-numpad{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;width:240px}
+.pin-btn{background:var(--surface);border:1px solid var(--border);color:var(--text);font-family:var(--font-d);font-size:28px;border-radius:10px;padding:16px 0;cursor:pointer;user-select:none;transition:background .1s}
+.pin-btn:active{background:var(--surface2)}
+.pin-btn.del{font-size:18px;color:var(--muted)}
+.pin-error{font-family:var(--font-m);font-size:12px;color:var(--danger);height:16px}
+
+/* ── CONFIG OVERLAY ── */
+#configOverlay{position:fixed;inset:0;z-index:998;background:rgba(0,0,0,.93);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px;gap:14px}
+#configOverlay.hidden{display:none}
+.cfg-title{font-family:var(--font-d);font-size:24px;color:var(--gold);letter-spacing:2px}
+.cfg-sub{font-family:var(--font-m);font-size:10px;color:var(--muted);text-align:center;letter-spacing:1px;max-width:340px;line-height:1.7}
+.cfg-input{width:100%;max-width:360px;background:var(--surface);border:1px solid var(--border);color:var(--text);font-family:var(--font-m);font-size:12px;padding:12px;border-radius:8px;outline:none}
+.cfg-input:focus{border-color:var(--gold)}
+.cfg-btn{background:var(--gold);color:#000;font-family:var(--font-d);font-size:20px;letter-spacing:2px;border:none;border-radius:8px;padding:14px 40px;cursor:pointer;width:100%;max-width:360px}
+.cfg-link{font-family:var(--font-m);font-size:10px;color:var(--p1);text-decoration:underline;cursor:pointer}
+
+/* ── HEADER ── */
+.header{background:var(--surface);border-bottom:1px solid var(--border);padding:10px 14px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:100;gap:10px}
+.header-left{display:flex;flex-direction:column;gap:2px}
+.header-title{font-family:var(--font-d);font-size:22px;letter-spacing:2px;color:var(--gold);line-height:1}
+.header-admin{font-family:var(--font-m);font-size:9px;color:var(--admin);letter-spacing:2px}
+.sync-badge{font-family:var(--font-m);font-size:10px;padding:4px 10px;border-radius:20px;border:1px solid;letter-spacing:1px;flex-shrink:0;transition:all .3s}
+.sync-badge.ok{border-color:var(--ok);color:var(--ok)}
+.sync-badge.off{border-color:var(--muted);color:var(--muted)}
+.sync-badge.err{border-color:var(--danger);color:var(--danger)}
+
+/* ── CHRONO ── */
+.chrono-block{background:var(--surface);border-bottom:2px solid var(--border);padding:14px 14px 10px}
+.chrono-display{font-family:var(--font-d);font-size:clamp(52px,16vw,80px);letter-spacing:4px;line-height:1;text-align:center;transition:color .3s}
+.chrono-display.running{color:var(--ok)}
+.chrono-display.paused{color:var(--warn)}
+.chrono-display.stopped{color:var(--text)}
+.chrono-display.finished{color:var(--danger);animation:blink .8s infinite}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.3}}
+.chrono-progress{height:6px;background:var(--surface2);border-radius:3px;margin:8px 0;overflow:hidden;border:1px solid var(--border)}
+.chrono-fill{height:100%;background:var(--ok);border-radius:3px;transition:width .5s linear,background .3s;width:0%}
+.chrono-fill.warn{background:var(--warn)}
+.chrono-fill.danger{background:var(--danger)}
+.chrono-btns{display:flex;gap:8px;margin-top:8px}
+.cbtn{flex:1;padding:14px 0;border:none;border-radius:8px;font-family:var(--font-d);font-size:20px;letter-spacing:1px;cursor:pointer;transition:opacity .15s,transform .1s;user-select:none}
+.cbtn:active{transform:scale(.96)}
+.cbtn:disabled{opacity:.3;cursor:not-allowed}
+.cbtn-start{background:var(--ok);color:#000}
+.cbtn-pause{background:var(--warn);color:#000}
+.cbtn-stop{background:var(--danger);color:#fff}
+
+/* ── LIVE INTEL BAR ── */
+.intel-bar{display:grid;grid-template-columns:1fr 1fr 1fr;gap:1px;background:var(--border);border-bottom:2px solid var(--border)}
+.intel-cell{background:var(--surface2);padding:9px 8px;text-align:center}
+.intel-val{font-family:var(--font-d);font-size:clamp(18px,4vw,26px);line-height:1}
+.intel-lbl{font-family:var(--font-m);font-size:8px;color:var(--muted);letter-spacing:1px;margin-top:2px}
+.intel-val.ok{color:var(--ok)}
+.intel-val.warn{color:var(--warn)}
+.intel-val.danger{color:var(--danger)}
+.intel-val.neutral{color:var(--text)}
+
+/* ── ALARM BANNER ── */
+.alarm-banner{display:none;padding:10px 14px;font-family:var(--font-m);font-size:11px;letter-spacing:.5px;align-items:center;gap:10px;border-bottom:1px solid}
+.alarm-banner.visible{display:flex}
+.alarm-banner.warn{background:rgba(249,115,22,.12);color:var(--warn);border-color:var(--warn)}
+.alarm-banner.danger{background:rgba(239,68,68,.12);color:var(--danger);border-color:var(--danger)}
+.alarm-icon{font-size:18px;flex-shrink:0}
+
+/* ── STATUS ── */
+.status-bar{padding:7px 14px;font-family:var(--font-m);font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border);transition:background .3s}
+.status-bar.ok{background:rgba(34,197,94,.07);color:var(--ok)}
+.status-bar.warn{background:rgba(249,115,22,.07);color:var(--warn)}
+.status-bar.err{background:rgba(239,68,68,.07);color:var(--danger)}
+
+/* ── METRICS ── */
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--border);border-bottom:1px solid var(--border)}
+.metric{background:var(--surface);padding:10px 6px;text-align:center}
+.metric-val{font-family:var(--font-d);font-size:clamp(22px,5vw,36px);line-height:1;color:var(--ok)}
+.metric-val.warn{color:var(--warn)}
+.metric-val.neutral{color:var(--text)}
+.metric-lbl{font-family:var(--font-m);font-size:8px;color:var(--muted);letter-spacing:1px;margin-top:3px}
+
+/* ── TIMEBAR ── */
+.timebar-wrap{padding:10px 14px;background:var(--surface);border-bottom:1px solid var(--border)}
+.timebar-lbl{display:flex;justify-content:space-between;font-family:var(--font-m);font-size:9px;color:var(--muted);margin-bottom:5px}
+.timebar{height:16px;background:var(--surface2);border-radius:3px;overflow:hidden;display:flex;border:1px solid var(--border)}
+.timebar-seg{height:100%;transition:width .3s ease}
+.seg1{background:var(--p1)}.seg2{background:var(--p2)}.seg3{background:var(--p3)}.seg4{background:var(--p4)}
+.seg-free{background:repeating-linear-gradient(45deg,#1a1a22,#1a1a22 3px,#20202a 3px,#20202a 6px)}
+/* live cursor on timebar */
+.timebar-cursor{position:absolute;top:0;bottom:0;width:2px;background:#fff;opacity:.8;pointer-events:none;transition:left .5s linear}
+
+/* ── CHECKPOINTS ── */
+.checkpoints-section{padding:12px 14px;background:var(--surface);border-bottom:2px solid var(--border)}
+.section-title{font-family:var(--font-d);font-size:16px;letter-spacing:2px;color:var(--gold);margin-bottom:10px}
+.cp-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+.cp-card{background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px}
+.cp-card.done{border-color:var(--ok);background:rgba(34,197,94,.07)}
+.cp-card.active{border-color:var(--gold)}
+.cp-header{display:flex;align-items:center;gap:8px}
+.cp-badge{width:24px;height:24px;border-radius:5px;display:flex;align-items:center;justify-content:center;font-family:var(--font-d);font-size:14px;color:#fff;flex-shrink:0}
+.cp-name{font-family:var(--font-d);font-size:14px;letter-spacing:1px}
+.cp-meta{font-family:var(--font-m);font-size:9px;color:var(--muted)}
+.cp-input-row{display:flex;gap:6px;align-items:center}
+.cp-reps-input{flex:1;background:var(--bg);border:1px solid var(--border);color:var(--text);font-family:var(--font-d);font-size:22px;text-align:center;padding:8px 4px;border-radius:6px;outline:none;width:100%}
+.cp-reps-input:focus{border-color:var(--gold)}
+.cp-reps-input:disabled{opacity:.4;cursor:not-allowed}
+.cp-btn{background:var(--ok);color:#000;font-family:var(--font-d);font-size:14px;border:none;border-radius:6px;padding:8px 12px;cursor:pointer;white-space:nowrap;transition:opacity .15s}
+.cp-btn:active{opacity:.7}
+.cp-btn:disabled{opacity:.3;cursor:not-allowed;background:var(--muted)}
+.cp-btn.undo{background:var(--surface);color:var(--muted);border:1px solid var(--border)}
+.cp-status{font-family:var(--font-m);font-size:9px;text-align:center;height:12px}
+.cp-status.ok{color:var(--ok)}
+.cp-status.warn{color:var(--warn)}
+
+/* ── FATIGUE CHART ── */
+.chart-section{padding:14px;background:var(--surface);border-bottom:1px solid var(--border)}
+.chart-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;flex-wrap:wrap;gap:8px}
+.aggressivity-badge{font-family:var(--font-m);font-size:11px;padding:4px 12px;border-radius:20px;border:1px solid;letter-spacing:1px}
+.aggressivity-badge.aggressive{border-color:var(--danger);color:var(--danger)}
+.aggressivity-badge.balanced{border-color:var(--ok);color:var(--ok)}
+.aggressivity-badge.conservative{border-color:var(--p1);color:var(--p1)}
+.chart-canvas-wrap{position:relative;width:100%;height:180px}
+canvas#fatigueChart{width:100%!important;height:180px!important}
+.chart-legend{display:flex;gap:14px;flex-wrap:wrap;margin-top:8px}
+.legend-item{display:flex;align-items:center;gap:5px;font-family:var(--font-m);font-size:9px;color:var(--muted)}
+.legend-dot{width:10px;height:3px;border-radius:2px}
+
+/* ── PHASES ── */
+.phases{padding:0 0 80px}
+.phase-panel{border-bottom:1px solid var(--border);padding:14px;background:var(--surface)}
+.phase-panel.auto{background:repeating-linear-gradient(-45deg,var(--surface),var(--surface) 8px,#0c0c0f 8px,#0c0c0f 16px)}
+.phase-header{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.phase-badge{width:30px;height:30px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-family:var(--font-d);font-size:18px;color:#fff;flex-shrink:0}
+.b1{background:var(--p1)}.b2{background:var(--p2)}.b3{background:var(--p3)}.b4{background:var(--p4)}
+.phase-title{font-family:var(--font-d);font-size:17px;letter-spacing:1px}
+.phase-subtitle{font-family:var(--font-m);font-size:9px;color:var(--muted);letter-spacing:1px}
+.auto-tag{margin-left:auto;font-family:var(--font-m);font-size:9px;padding:3px 7px;border:1px solid var(--p4);color:var(--p4);border-radius:3px}
+.phase-stats{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-bottom:12px}
+.stat-box{background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:7px 8px;text-align:center}
+.stat-big{font-family:var(--font-d);font-size:clamp(20px,5vw,30px);line-height:1}
+.stat-lbl{font-family:var(--font-m);font-size:8px;color:var(--muted);letter-spacing:1px;margin-top:2px}
+.slider-group{margin-bottom:10px}
+.slider-row{display:flex;justify-content:space-between;align-items:center;margin-bottom:5px}
+.slider-lbl{font-family:var(--font-m);font-size:10px;color:var(--muted)}
+.slider-val{font-family:var(--font-m);font-size:13px;font-weight:700;color:var(--text)}
+input[type=range]{-webkit-appearance:none;width:100%;height:28px;background:transparent;outline:none;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:6px;background:var(--surface2);border-radius:3px;border:1px solid var(--border)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:26px;border-radius:50%;background:var(--text);border:3px solid var(--bg);margin-top:-10px;cursor:pointer}
+input[type=range]:disabled{opacity:.35;cursor:not-allowed}
+.p1-range::-webkit-slider-thumb{background:var(--p1)}
+.p2-range::-webkit-slider-thumb{background:var(--p2)}
+.p3-range::-webkit-slider-thumb{background:var(--p3)}
+.p4-range::-webkit-slider-thumb{background:var(--p4)}
+.clamp-note{font-family:var(--font-b);font-size:10px;color:var(--warn);font-style:italic;margin-top:2px;display:none}
+.clamp-note.visible{display:block}
+.stat-big-auto{font-family:var(--font-d);font-size:clamp(44px,10vw,60px);color:var(--p4);text-align:center;line-height:1;margin:8px 0 4px}
+.stat-big-auto-lbl{font-family:var(--font-m);font-size:9px;color:var(--muted);text-align:center;letter-spacing:1px;margin-bottom:10px;font-style:italic}
+
+/* ── TABLE ── */
+.table-section{padding:14px;background:var(--surface);border-top:2px solid var(--border)}
+.table-title{font-family:var(--font-d);font-size:18px;color:var(--gold);letter-spacing:2px;margin-bottom:10px}
+.recap-table{width:100%;border-collapse:collapse;font-family:var(--font-m);font-size:10px;display:block;overflow-x:auto}
+.recap-table th{padding:7px 8px;border-bottom:1px solid var(--border);color:var(--muted);letter-spacing:1px;white-space:nowrap;text-align:left}
+.recap-table td{padding:7px 8px;border-bottom:1px solid rgba(37,37,48,.5);white-space:nowrap}
+.phase-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:middle}
+td.hl-green{color:var(--ok);font-weight:700}
+td.hl-warn{color:var(--warn)}
+
+/* ── SHARE ── */
+.share-section{margin:14px;padding:14px;background:var(--surface2);border:1px solid var(--border);border-radius:10px;display:flex;flex-direction:column;align-items:center;gap:10px}
+.share-title{font-family:var(--font-d);font-size:16px;color:var(--admin);letter-spacing:2px}
+.share-sub{font-family:var(--font-m);font-size:9px;color:var(--muted);text-align:center;letter-spacing:1px}
+#qrCanvas{border:2px solid var(--border);border-radius:6px;background:#fff}
+.share-url{font-family:var(--font-m);font-size:9px;color:var(--p1);word-break:break-all;text-align:center;max-width:300px}
+.copy-btn{background:var(--admin);color:#fff;border:none;border-radius:6px;font-family:var(--font-d);font-size:16px;letter-spacing:1px;padding:10px 24px;cursor:pointer;transition:opacity .15s}
+.copy-btn:active{opacity:.7}
+.bottom-safe{height:30px}
+</style>
+</head>
+<body>
+
+<!-- PIN -->
+<div id="pinOverlay">
+  <div class="pin-title">🔐 ACCÈS ADMIN</div>
+  <div class="pin-sub">CODE PIN À 4 CHIFFRES</div>
+  <div class="pin-dots">
+    <div class="pin-dot" id="d0"></div><div class="pin-dot" id="d1"></div>
+    <div class="pin-dot" id="d2"></div><div class="pin-dot" id="d3"></div>
+  </div>
+  <div class="pin-numpad">
+    <button class="pin-btn" onclick="pinPress('1')">1</button>
+    <button class="pin-btn" onclick="pinPress('2')">2</button>
+    <button class="pin-btn" onclick="pinPress('3')">3</button>
+    <button class="pin-btn" onclick="pinPress('4')">4</button>
+    <button class="pin-btn" onclick="pinPress('5')">5</button>
+    <button class="pin-btn" onclick="pinPress('6')">6</button>
+    <button class="pin-btn" onclick="pinPress('7')">7</button>
+    <button class="pin-btn" onclick="pinPress('8')">8</button>
+    <button class="pin-btn" onclick="pinPress('9')">9</button>
+    <button class="pin-btn" onclick="pinPress('0')" style="grid-column:2">0</button>
+    <button class="pin-btn del" onclick="pinDel()">⌫</button>
+  </div>
+  <div class="pin-error" id="pinError"></div>
+</div>
+
+<!-- CONFIG FIREBASE -->
+<div id="configOverlay" class="hidden">
+  <div class="cfg-title">⚙ CONFIG FIREBASE</div>
+  <div class="cfg-sub">Coller ici les valeurs de votre projet Firebase<br>Voir INSTALLATION.md pour le guide pas-à-pas</div>
+  <input class="cfg-input" id="cfgApiKey"    placeholder="apiKey (ex: AIzaSy...)"           type="text" autocomplete="off">
+  <input class="cfg-input" id="cfgProjectId" placeholder="projectId (ex: muscleup-12345)"    type="text" autocomplete="off">
+  <input class="cfg-input" id="cfgDbUrl"     placeholder="databaseURL (ex: https://...firebasedatabase.app)" type="text" autocomplete="off">
+  <button class="cfg-btn" onclick="saveConfig()">SAUVEGARDER & CONNECTER</button>
+  <div class="cfg-link" onclick="alert('1. console.firebase.google.com\n2. Paramètres projet → Config SDK Web\n3. Copier apiKey, projectId, databaseURL\nVoir INSTALLATION.md')">Où trouver ces valeurs ?</div>
+  <div id="cfgStatus" style="font-family:var(--font-m);font-size:11px;color:var(--muted);text-align:center"></div>
+</div>
+
+<!-- HEADER -->
+<header class="header">
+  <div class="header-left">
+    <div class="header-title">🏆 MUSCLE UP</div>
+    <div class="header-admin">▲ MODE ADMIN</div>
+  </div>
+  <div class="sync-badge off" id="syncBadge">⟳ SYNC</div>
+</header>
+
+<!-- CHRONO -->
+<div class="chrono-block">
+  <div class="chrono-display stopped" id="chronoDisplay">1:00:00</div>
+  <div class="chrono-progress"><div class="chrono-fill" id="chronoFill"></div></div>
+  <div class="chrono-btns">
+    <button class="cbtn cbtn-start" id="btnStart" onclick="chronoStart()">▶ START</button>
+    <button class="cbtn cbtn-pause" id="btnPause" onclick="chronoPause()" disabled>⏸ PAUSE</button>
+    <button class="cbtn cbtn-stop"  id="btnStop"  onclick="chronoStop()"  disabled>■ STOP</button>
+  </div>
+</div>
+
+<!-- INTEL BAR (live) -->
+<div class="intel-bar">
+  <div class="intel-cell">
+    <div class="intel-val neutral" id="iRealReps">—</div>
+    <div class="intel-lbl">REPS RÉELLES</div>
+  </div>
+  <div class="intel-cell">
+    <div class="intel-val neutral" id="iMinViable">—</div>
+    <div class="intel-lbl">R/MIN NÉCESSAIRE</div>
+  </div>
+  <div class="intel-cell">
+    <div class="intel-val neutral" id="iTrajectory">—</div>
+    <div class="intel-lbl">TRAJECTOIRE</div>
+  </div>
+</div>
+
+<!-- ALARM BANNER -->
+<div class="alarm-banner" id="alarmBanner">
+  <span class="alarm-icon">⚠</span>
+  <span id="alarmMsg">—</span>
+</div>
+
+<!-- STATUS -->
+<div class="status-bar ok" id="statusBar">
+  <span id="statusIcon">✓</span>
+  <span id="statusMsg">Plan valide.</span>
+</div>
+
+<!-- METRICS (plan) -->
+<div class="metrics">
+  <div class="metric"><div class="metric-val" id="mTotalReps">405</div><div class="metric-lbl">TOTAL PLAN</div></div>
+  <div class="metric"><div class="metric-val" id="mMarge">+3</div><div class="metric-lbl">SUR RECORD</div></div>
+  <div class="metric"><div class="metric-val neutral" id="mMin">—</div><div class="metric-lbl">MIN PLAN</div></div>
+  <div class="metric"><div class="metric-val" id="mMargeT">—</div><div class="metric-lbl">MARGE(s)</div></div>
+</div>
+
+<!-- TIMEBAR -->
+<div class="timebar-wrap">
+  <div class="timebar-lbl"><span>0:00</span><span id="tbTime">—</span><span>1:00:00</span></div>
+  <div class="timebar" style="position:relative">
+    <div class="timebar-seg seg1" id="seg1" style="width:0%"></div>
+    <div class="timebar-seg seg2" id="seg2" style="width:0%"></div>
+    <div class="timebar-seg seg3" id="seg3" style="width:0%"></div>
+    <div class="timebar-seg seg4" id="seg4" style="width:0%"></div>
+    <div class="timebar-seg seg-free" id="segFree" style="width:100%"></div>
+  </div>
+</div>
+
+<!-- CHECKPOINTS -->
+<div class="checkpoints-section">
+  <div class="section-title">✓ CHECKPOINTS LIVE</div>
+  <div class="cp-grid" id="cpGrid">
+    <!-- generated by JS -->
+  </div>
+</div>
+
+<!-- FATIGUE CHART -->
+<div class="chart-section">
+  <div class="chart-header">
+    <div class="section-title" style="margin-bottom:0">📈 COURBE DE CHARGE</div>
+    <div class="aggressivity-badge balanced" id="aggressBadge">ÉQUILIBRÉ</div>
+  </div>
+  <div class="chart-canvas-wrap">
+    <canvas id="fatigueChart"></canvas>
+  </div>
+  <div class="chart-legend">
+    <div class="legend-item"><div class="legend-dot" style="background:var(--p1)"></div>Plan prévu (reps/min)</div>
+    <div class="legend-item"><div class="legend-dot" style="background:var(--ok)"></div>Réel (reps/min)</div>
+    <div class="legend-item"><div class="legend-dot" style="background:var(--warn);opacity:.5"></div>Seuil minimum viable</div>
+  </div>
+</div>
+
+<!-- PHASES -->
+<div class="phases">
+  <!-- P1 -->
+  <div class="phase-panel">
+    <div class="phase-header">
+      <div class="phase-badge b1">1</div>
+      <div><div class="phase-title" style="color:var(--p1)">SÉRIES DE 4</div><div class="phase-subtitle">MUSCLES FRAIS — ATP MAX</div></div>
+    </div>
+    <div class="phase-stats">
+      <div class="stat-box"><div class="stat-big" style="color:var(--p1)" id="p1R">200</div><div class="stat-lbl">REPS</div></div>
+      <div class="stat-box"><div class="stat-big" style="color:var(--p1)" id="p1T">—</div><div class="stat-lbl">DURÉE</div></div>
+    </div>
+    <div class="slider-group">
+      <div class="slider-row"><span class="slider-lbl">SÉRIES DE 4</span><span class="slider-val" id="s4V">50</span></div>
+      <input type="range" class="p1-range" id="s4" min="0" max="100" step="1" value="50">
+      <div class="clamp-note" id="s4N"></div>
+    </div>
+    <div class="slider-group">
+      <div class="slider-row"><span class="slider-lbl">PAUSE (science: 20-30s)</span><span class="slider-val" id="p1PV">22s</span></div>
+      <input type="range" class="p1-range" id="p1P" min="10" max="90" step="5" value="22">
+    </div>
+  </div>
+  <!-- P2 -->
+  <div class="phase-panel">
+    <div class="phase-header">
+      <div class="phase-badge b2">2</div>
+      <div><div class="phase-title" style="color:var(--p2)">SÉRIES DE 3</div><div class="phase-subtitle">LÉGÈRE FATIGUE — MAINTIEN VOLUME</div></div>
+    </div>
+    <div class="phase-stats">
+      <div class="stat-box"><div class="stat-big" style="color:var(--p2)" id="p2R">75</div><div class="stat-lbl">REPS</div></div>
+      <div class="stat-box"><div class="stat-big" style="color:var(--p2)" id="p2T">—</div><div class="stat-lbl">DURÉE</div></div>
+    </div>
+    <div class="slider-group">
+      <div class="slider-row"><span class="slider-lbl">SÉRIES DE 3</span><span class="slider-val" id="s3V">25</span></div>
+      <input type="range" class="p2-range" id="s3" min="0" max="80" step="1" value="25">
+      <div class="clamp-note" id="s3N"></div>
+    </div>
+    <div class="slider-group">
+      <div class="slider-row"><span class="slider-lbl">PAUSE (science: 17-22s)</span><span class="slider-val" id="p2PV">18s</span></div>
+      <input type="range" class="p2-range" id="p2P" min="10" max="70" step="5" value="18">
+    </div>
+  </div>
+  <!-- P3 -->
+  <div class="phase-panel">
+    <div class="phase-header">
+      <div class="phase-badge b3">3</div>
+      <div><div class="phase-title" style="color:var(--p3)">SÉRIES DE 2</div><div class="phase-subtitle">FATIGUE MARQUÉE — SÉRIES COURTES</div></div>
+    </div>
+    <div class="phase-stats">
+      <div class="stat-box"><div class="stat-big" style="color:var(--p3)" id="p3R">40</div><div class="stat-lbl">REPS</div></div>
+      <div class="stat-box"><div class="stat-big" style="color:var(--p3)" id="p3T">—</div><div class="stat-lbl">DURÉE</div></div>
+    </div>
+    <div class="slider-group">
+      <div class="slider-row"><span class="slider-lbl">SÉRIES DE 2</span><span class="slider-val" id="s2V">20</span></div>
+      <input type="range" class="p3-range" id="s2" min="0" max="60" step="1" value="20">
+      <div class="clamp-note" id="s2N"></div>
+    </div>
+    <div class="slider-group">
+      <div class="slider-row"><span class="slider-lbl">PAUSE (science: 13-17s)</span><span class="slider-val" id="p3PV">13s</span></div>
+      <input type="range" class="p3-range" id="p3P" min="10" max="60" step="5" value="13">
+    </div>
+  </div>
+  <!-- P4 AUTO -->
+  <div class="phase-panel auto">
+    <div class="phase-header">
+      <div class="phase-badge b4">4</div>
+      <div><div class="phase-title" style="color:var(--p4)">SÉRIES DE 1</div><div class="phase-subtitle">RÉSERVOIR VIDE — GRATTER CHAQUE REP</div></div>
+      <span class="auto-tag">AUTO</span>
+    </div>
+    <div class="stat-big-auto" id="s1D">90</div>
+    <div class="stat-big-auto-lbl">Calculé automatiquement — non modifiable</div>
+    <div class="phase-stats">
+      <div class="stat-box"><div class="stat-big" style="color:var(--p4)" id="p4R">90</div><div class="stat-lbl">REPS</div></div>
+      <div class="stat-box"><div class="stat-big" style="color:var(--p4)" id="p4T">—</div><div class="stat-lbl">DURÉE</div></div>
+    </div>
+    <div class="slider-group">
+      <div class="slider-row"><span class="slider-lbl">PAUSE (science: 8-12s)</span><span class="slider-val" id="p4PV">8s</span></div>
+      <input type="range" class="p4-range" id="p4P" min="5" max="45" step="5" value="8">
+      <div class="clamp-note" id="p4N"></div>
+    </div>
+  </div>
+
+  <!-- TABLE -->
+  <div class="table-section">
+    <div class="table-title">RÉCAPITULATIF</div>
+    <table class="recap-table">
+      <thead><tr><th>PH</th><th>SÉR</th><th>R/S</th><th>PAUSE</th><th>REPS</th><th>DURÉE</th><th>∑REPS</th><th>∑TEMPS</th></tr></thead>
+      <tbody id="tBody"></tbody>
+    </table>
+  </div>
+
+  <!-- SHARE -->
+  <div class="share-section">
+    <div class="share-title">📡 PARTAGER LA VUE LIVE</div>
+    <div class="share-sub">LES SPECTATEURS SCANNENT CE QR CODE</div>
+    <canvas id="qrCanvas" width="160" height="160"></canvas>
+    <div class="share-url" id="shareUrl">—</div>
+    <button class="copy-btn" onclick="copyViewUrl()">COPIER LE LIEN</button>
+  </div>
+  <div class="bottom-safe"></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getDatabase, ref, set, onValue } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+
+// ── CONSTANTS ──────────────────────────────────────────────────────────────
+const TARGET=405, RECORD=402, TOTAL_TIME=3600, REP_DUR=2.5;
+const PIN="1234"; // ← CHANGER ICI
+
+// ── STATE ──────────────────────────────────────────────────────────────────
+let st={s4:50,p1:22, s3:25,p2:18, s2:20,p3:13, p4:8};
+let db=null, dbRef=null;
+let chronoState='stopped', chronoStartTs=null, chronoElapsed=0, chronoRaf=null;
+
+// Checkpoints: phase index → {done, reps, time}
+let checkpoints=[
+  {id:0,label:'FIN PHASE 1',color:'var(--p1)',done:false,reps:null,time:null},
+  {id:1,label:'FIN PHASE 2',color:'var(--p2)',done:false,reps:null,time:null},
+  {id:2,label:'FIN PHASE 3',color:'var(--p3)',done:false,reps:null,time:null},
+  {id:3,label:'FIN PHASE 4',color:'var(--p4)',done:false,reps:null,time:null},
+];
+
+// Real-time tracking
+let realRepsByPhase=[0,0,0,0]; // set when checkpoint validated
+let chartInstance=null;
+
+// ── HELPERS ────────────────────────────────────────────────────────────────
+const el=id=>document.getElementById(id);
+const fmtS=s=>{const m=Math.floor(s/60),ss=Math.floor(s%60);return m+':'+(ss+'').padStart(2,'0')};
+const serDur=(rps,p)=>rps*REP_DUR+p;
+const phDur=(n,rps,p)=>n*serDur(rps,p);
+
+function calc(){
+  const {s4,p1,s3,p2,s2,p3,p4}=st;
+  const d1=phDur(s4,4,p1),d2=phDur(s3,3,p2),d3=phDur(s2,2,p3);
+  const reps123=s4*4+s3*3+s2*2, tUsed=d1+d2+d3, tRem=TOTAL_TIME-tUsed;
+  const sd4=serDur(1,p4), maxS1=tRem>0?Math.floor(tRem/sd4):0;
+  const s1=Math.max(0,Math.min(TARGET-reps123,maxS1));
+  const d4=s1*sd4, totalReps=reps123+s1, totalTime=tUsed+d4;
+  return{s4,p1,s3,p2,s2,p3,p4,s1,d1,d2,d3,d4,totalReps,totalTime,margin:TOTAL_TIME-totalTime};
+}
+
+function clampS4(v){
+  const d23=phDur(st.s3,3,st.p2)+phDur(st.s2,2,st.p3);
+  return Math.min(v,Math.max(0,Math.floor((TOTAL_TIME-d23)/serDur(4,st.p1))));
+}
+function clampS3(v){
+  const d1=phDur(st.s4,4,st.p1),d3=phDur(st.s2,2,st.p3);
+  return Math.min(v,Math.max(0,Math.floor((TOTAL_TIME-d1-d3)/serDur(3,st.p2))));
+}
+function clampS2(v){
+  const d1=phDur(st.s4,4,st.p1),d2=phDur(st.s3,3,st.p2);
+  return Math.min(v,Math.max(0,Math.floor((TOTAL_TIME-d1-d2)/serDur(2,st.p3))));
+}
+
+// ── PIN ────────────────────────────────────────────────────────────────────
+let pinInput='';
+window.pinPress=function(d){
+  if(pinInput.length>=4)return;
+  pinInput+=d; updatePinDots();
+  if(pinInput.length===4){
+    if(pinInput===PIN){el('pinOverlay').classList.add('hidden');initApp();}
+    else{el('pinError').textContent='CODE INCORRECT';setTimeout(()=>{pinInput='';updatePinDots();el('pinError').textContent=''},800);}
+  }
+};
+window.pinDel=function(){if(pinInput.length){pinInput=pinInput.slice(0,-1);updatePinDots();}};
+function updatePinDots(){for(let i=0;i<4;i++)el('d'+i).className='pin-dot'+(i<pinInput.length?' filled':'');}
+
+// ── FIREBASE ───────────────────────────────────────────────────────────────
+function initApp(){
+  const saved=loadConfig();
+  if(!saved){el('configOverlay').classList.remove('hidden');return;}
+  connectFirebase(saved);
+  calcAndRender();
+  buildCheckpoints();
+  buildChart();
+  generateQR();
+  bindSliders();
+}
+
+function connectFirebase(cfg){
+  try{
+    const app=initializeApp({apiKey:cfg.apiKey,authDomain:cfg.projectId+'.firebaseapp.com',databaseURL:cfg.dbUrl,projectId:cfg.projectId,storageBucket:cfg.projectId+'.appspot.com'});
+    db=getDatabase(app); dbRef=ref(db,'muscleup');
+    setSyncBadge('ok');
+    el('configOverlay').classList.add('hidden');
+  }catch(e){setSyncBadge('err');console.error(e);}
+}
+
+window.saveConfig=function(){
+  const apiKey=el('cfgApiKey').value.trim(),projectId=el('cfgProjectId').value.trim(),dbUrl=el('cfgDbUrl').value.trim();
+  if(!apiKey||!projectId||!dbUrl){el('cfgStatus').textContent='Tous les champs sont requis.';return;}
+  const cfg={apiKey,projectId,dbUrl};
+  localStorage.setItem('mup_firebase_cfg',JSON.stringify(cfg));
+  el('configOverlay').classList.add('hidden');
+  connectFirebase(cfg);
+  calcAndRender(); buildCheckpoints(); buildChart(); generateQR(); bindSliders();
+};
+function loadConfig(){try{return JSON.parse(localStorage.getItem('mup_firebase_cfg'));}catch{return null;}}
+function setSyncBadge(s){const b=el('syncBadge');b.className='sync-badge '+s;b.textContent=s==='ok'?'● SYNC':s==='err'?'✗ ERREUR':'○ OFF';}
+
+function pushState(){
+  if(!db)return;
+  set(dbRef,{...st,chrono:{state:chronoState,startTs:chronoStartTs,elapsed:chronoElapsed},checkpoints,updatedAt:Date.now()}).catch(()=>setSyncBadge('err'));
+}
+
+// ── RENDER ─────────────────────────────────────────────────────────────────
+function calcAndRender(){
+  const c=calc();
+  const{s4,p1,s3,p2,s2,p3,p4,s1,d1,d2,d3,d4,totalReps,totalTime,margin}=c;
+
+  el('mTotalReps').textContent=totalReps;
+  el('mTotalReps').className='metric-val'+(totalReps>=TARGET?'':' warn');
+  el('mMarge').textContent='+'+(totalReps-RECORD);
+  el('mMarge').className='metric-val'+(totalReps-RECORD>=3?'':' warn');
+  el('mMin').textContent=(totalTime/60).toFixed(1);
+  el('mMargeT').textContent=Math.round(margin)+'s';
+  el('mMargeT').className='metric-val'+(margin<60?' warn':'');
+
+  const sb=el('statusBar');
+  if(totalReps<TARGET){sb.className='status-bar err';el('statusIcon').textContent='✗';el('statusMsg').textContent=`Incomplet : ${totalReps} reps — ajustez les phases.`;}
+  else if(margin<60){sb.className='status-bar warn';el('statusIcon').textContent='⚠';el('statusMsg').textContent=`Risqué : marge ${Math.round(margin)}s seulement.`;}
+  else{sb.className='status-bar ok';el('statusIcon').textContent='✓';el('statusMsg').textContent=`${totalReps} reps en ${fmtS(totalTime)} — marge ${Math.round(margin)}s.`;}
+
+  el('seg1').style.width=(d1/TOTAL_TIME*100).toFixed(2)+'%';
+  el('seg2').style.width=(d2/TOTAL_TIME*100).toFixed(2)+'%';
+  el('seg3').style.width=(d3/TOTAL_TIME*100).toFixed(2)+'%';
+  el('seg4').style.width=(d4/TOTAL_TIME*100).toFixed(2)+'%';
+  el('segFree').style.width=Math.max(0,margin/TOTAL_TIME*100).toFixed(2)+'%';
+  el('tbTime').textContent=fmtS(totalTime);
+
+  el('p1R').textContent=s4*4; el('p1T').textContent=Math.round(d1)+'s';
+  el('p2R').textContent=s3*3; el('p2T').textContent=Math.round(d2)+'s';
+  el('p3R').textContent=s2*2; el('p3T').textContent=Math.round(d3)+'s';
+  el('p4R').textContent=s1;   el('p4T').textContent=Math.round(d4)+'s';
+  el('s1D').textContent=s1;
+  el('s4V').textContent=s4; el('p1PV').textContent=p1+'s';
+  el('s3V').textContent=s3; el('p2PV').textContent=p2+'s';
+  el('s2V').textContent=s2; el('p3PV').textContent=p3+'s';
+  el('p4PV').textContent=p4+'s';
+
+  // Aggressivity badge
+  const p1Pct=d1/totalTime; // share of time in phase 1
+  const badge=el('aggressBadge');
+  if(p1Pct>0.50){badge.className='aggressivity-badge aggressive';badge.textContent='AGRESSIF — Capitalise fort sur P1';}
+  else if(p1Pct>0.35){badge.className='aggressivity-badge balanced';badge.textContent='ÉQUILIBRÉ — Bon compromis';}
+  else{badge.className='aggressivity-badge conservative';badge.textContent='CONSERVATEUR — Réserve pour la fin';}
+
+  // Table
+  const phases=[
+    {lbl:'P1',col:'var(--p1)',series:s4,rps:4,pause:p1,reps:s4*4,dur:d1},
+    {lbl:'P2',col:'var(--p2)',series:s3,rps:3,pause:p2,reps:s3*3,dur:d2},
+    {lbl:'P3',col:'var(--p3)',series:s2,rps:2,pause:p3,reps:s2*2,dur:d3},
+    {lbl:'P4',col:'var(--p4)',series:s1,rps:1,pause:p4,reps:s1,  dur:d4}
+  ];
+  let cr=0,ct=0,rows='';
+  phases.forEach(ph=>{
+    cr+=ph.reps; ct+=ph.dur;
+    rows+=`<tr><td><span class="phase-dot" style="background:${ph.col}"></span>${ph.lbl}</td>
+    <td>${ph.series}</td><td>${ph.rps}</td><td>${ph.pause}s</td><td>${ph.reps}</td>
+    <td>${Math.round(ph.dur)}s</td>
+    <td class="${cr>=RECORD?'hl-green':''}">${cr}</td>
+    <td class="${ct>55*60?'hl-warn':''}">${(ct/60).toFixed(1)}m</td></tr>`;
+  });
+  el('tBody').innerHTML=rows;
+
+  updateChart();
+}
+
+// ── SLIDERS ────────────────────────────────────────────────────────────────
+function bindSliders(){
+  function note(id,msg){const n=el(id);n.textContent=msg;n.classList.add('visible');}
+  function clear(id){el(id).classList.remove('visible');}
+  function go(){calcAndRender();pushState();}
+
+  el('s4').addEventListener('input',function(){
+    const c=clampS4(+this.value);st.s4=c;this.value=c;
+    c<+this.value?note('s4N',`Recalé à ${c}`):clear('s4N'); go();
+  });
+  el('p1P').addEventListener('input',function(){
+    st.p1=+this.value;
+    const c=clampS4(st.s4);if(c<st.s4){st.s4=c;el('s4').value=c;note('s4N',`Séries recalées à ${c}`);}
+    go();
+  });
+  el('s3').addEventListener('input',function(){
+    const c=clampS3(+this.value);st.s3=c;this.value=c;
+    c<+this.value?note('s3N',`Recalé à ${c}`):clear('s3N'); go();
+  });
+  el('p2P').addEventListener('input',function(){
+    st.p2=+this.value;
+    const c=clampS3(st.s3);if(c<st.s3){st.s3=c;el('s3').value=c;note('s3N',`Séries recalées à ${c}`);}
+    go();
+  });
+  el('s2').addEventListener('input',function(){
+    const c=clampS2(+this.value);st.s2=c;this.value=c;
+    c<+this.value?note('s2N',`Recalé à ${c}`):clear('s2N'); go();
+  });
+  el('p3P').addEventListener('input',function(){
+    st.p3=+this.value;
+    const c=clampS2(st.s2);if(c<st.s2){st.s2=c;el('s2').value=c;note('s2N',`Séries recalées à ${c}`);}
+    go();
+  });
+  el('p4P').addEventListener('input',function(){st.p4=+this.value;go();});
+}
+
+// ── CHECKPOINTS ────────────────────────────────────────────────────────────
+function buildCheckpoints(){
+  const grid=el('cpGrid');
+  grid.innerHTML='';
+  checkpoints.forEach((cp,i)=>{
+    const c=calc();
+    const planReps=[c.s4*4, c.s4*4+c.s3*3, c.s4*4+c.s3*3+c.s2*2, c.totalReps];
+    const planTimes=[c.d1, c.d1+c.d2, c.d1+c.d2+c.d3, c.totalTime];
+    const card=document.createElement('div');
+    card.className='cp-card'+(cp.done?' done':'');
+    card.id='cpCard'+i;
+    card.innerHTML=`
+      <div class="cp-header">
+        <div class="cp-badge" style="background:${cp.color}">${i+1}</div>
+        <div><div class="cp-name" style="color:${cp.color}">${cp.label}</div>
+        <div class="cp-meta">Plan : ${planReps[i]} reps à ${fmtS(planTimes[i])}</div></div>
+      </div>
+      <div class="cp-input-row">
+        <input class="cp-reps-input" id="cpInput${i}" type="number" min="0" max="405"
+          placeholder="Reps réelles" ${cp.done?'disabled':''} value="${cp.reps??''}">
+        ${cp.done
+          ? `<button class="cp-btn undo" onclick="undoCP(${i})">↩</button>`
+          : `<button class="cp-btn" id="cpBtn${i}" onclick="validateCP(${i})">✓ OK</button>`
+        }
+      </div>
+      <div class="cp-status ${cp.done?'ok':''}" id="cpStatus${i}">
+        ${cp.done?`✓ Validé à ${fmtS(cp.time)} — ${cp.reps} reps réelles`:''}
+      </div>`;
+    grid.appendChild(card);
+  });
+}
+
+window.validateCP=function(i){
+  const inp=el('cpInput'+i);
+  const reps=parseInt(inp.value);
+  if(isNaN(reps)||reps<0||reps>405){inp.style.borderColor='var(--danger)';return;}
+  const elapsed=chronoState==='running'?(Date.now()-chronoStartTs)/1000:chronoElapsed/1000;
+  checkpoints[i]={...checkpoints[i],done:true,reps,time:elapsed};
+  buildCheckpoints();
+  updateLiveIntel();
+  updateChart();
+  pushState();
+};
+
+window.undoCP=function(i){
+  checkpoints[i]={...checkpoints[i],done:false,reps:null,time:null};
+  buildCheckpoints();
+  updateLiveIntel();
+  updateChart();
+  pushState();
+};
+
+// ── LIVE INTEL ─────────────────────────────────────────────────────────────
+function updateLiveIntel(){
+  const elapsed=getElapsed();
+  const elapsedMin=elapsed/60;
+
+  // Real reps : last validated checkpoint
+  let realReps=0;
+  checkpoints.forEach(cp=>{if(cp.done&&cp.reps!=null)realReps=cp.reps;});
+  el('iRealReps').textContent=realReps>0?realReps:'—';
+  el('iRealReps').className='intel-val'+(realReps>=TARGET?' ok':realReps>0&&elapsed>0?' neutral':' neutral');
+
+  // Minimum viable pace
+  const remMin=(TOTAL_TIME-elapsed)/60;
+  if(elapsed>10&&remMin>0){
+    const needed=(TARGET-realReps)/remMin;
+    const nStr=needed.toFixed(1)+' r/min';
+    el('iMinViable').textContent=nStr;
+    el('iMinViable').className='intel-val'+(needed>8?' danger':needed>6?' warn':' ok');
+  } else {
+    el('iMinViable').textContent='—';
+    el('iMinViable').className='intel-val neutral';
+  }
+
+  // Trajectory : projected total at current real pace
+  if(realReps>0&&elapsed>30){
+    const projected=Math.round(realReps/elapsedMin*60);
+    el('iTrajectory').textContent=projected+' reps';
+    el('iTrajectory').className='intel-val'+(projected>=TARGET?' ok':projected>=RECORD?' warn':' danger');
+  } else {
+    el('iTrajectory').textContent='—';
+    el('iTrajectory').className='intel-val neutral';
+  }
+
+  // Alarms at T=20,T=30,T=45
+  checkAlarms(elapsed, realReps);
+}
+
+function checkAlarms(elapsed, realReps){
+  const banner=el('alarmBanner');
+  const c=calc();
+  // Expected reps at this point based on plan
+  let expectedReps=0;
+  if(elapsed<=c.d1) expectedReps=Math.floor(elapsed/(serDur(4,st.p1)))*4;
+  else if(elapsed<=c.d1+c.d2) expectedReps=c.s4*4+Math.floor((elapsed-c.d1)/serDur(3,st.p2))*3;
+  else if(elapsed<=c.d1+c.d2+c.d3) expectedReps=c.s4*4+c.s3*3+Math.floor((elapsed-c.d1-c.d2)/serDur(2,st.p3))*2;
+  else expectedReps=c.s4*4+c.s3*3+c.s2*2+Math.floor((elapsed-c.d1-c.d2-c.d3)/serDur(1,st.p4));
+
+  const lag=expectedReps-realReps; // how many reps behind plan
+  const checkTimes=[20*60,30*60,45*60];
+  const checkLabels=['T=20min','T=30min','T=45min'];
+  const checkTargets=[Math.round(TARGET*(20/60)),Math.round(TARGET*(30/60)),Math.round(TARGET*(45/60))];
+
+  if(chronoState!=='running'||realReps===0){banner.className='alarm-banner';return;}
+
+  for(let i=checkTimes.length-1;i>=0;i--){
+    if(elapsed>=checkTimes[i]){
+      const needed=checkTargets[i];
+      if(realReps<needed*0.90){
+        banner.className='alarm-banner danger visible';
+        el('alarmMsg').textContent=`⚡ ${checkLabels[i]} : ${realReps} reps réelles vs ${needed} attendues — retard critique de ${needed-realReps} reps. Réduisez les pauses immédiatement.`;
+        return;
+      } else if(realReps<needed*0.97){
+        banner.className='alarm-banner warn visible';
+        el('alarmMsg').textContent=`⚠ ${checkLabels[i]} : ${realReps} reps réelles vs ${needed} attendues — léger retard de ${needed-realReps} reps. Surveillez le rythme.`;
+        return;
+      }
+      break;
+    }
+  }
+  banner.className='alarm-banner';
+}
+
+function getElapsed(){
+  if(chronoState==='running') return (Date.now()-chronoStartTs)/1000;
+  if(chronoState==='paused')  return chronoElapsed/1000;
+  return 0;
+}
+
+// ── CHART ──────────────────────────────────────────────────────────────────
+function buildChart(){
+  const ctx=el('fatigueChart').getContext('2d');
+  chartInstance=new Chart(ctx,{
+    type:'line',
+    data:{labels:[],datasets:[
+      {label:'Plan (r/min)',data:[],borderColor:'#3b82f6',backgroundColor:'rgba(59,130,246,.1)',tension:.4,fill:true,pointRadius:0,borderWidth:2},
+      {label:'Réel (r/min)',data:[],borderColor:'#22c55e',backgroundColor:'rgba(34,197,94,.08)',tension:.3,fill:false,pointRadius:3,pointBackgroundColor:'#22c55e',borderWidth:2},
+      {label:'Minimum viable',data:[],borderColor:'rgba(249,115,22,.5)',borderDash:[4,4],fill:false,pointRadius:0,borderWidth:1.5},
+    ]},
+    options:{
+      responsive:true, maintainAspectRatio:false,
+      animation:{duration:300},
+      scales:{
+        x:{ticks:{color:'#55556a',font:{family:'JetBrains Mono',size:9},maxTicksLimit:7},grid:{color:'rgba(255,255,255,.05)'}},
+        y:{ticks:{color:'#55556a',font:{family:'JetBrains Mono',size:9}},grid:{color:'rgba(255,255,255,.05)'},min:0}
+      },
+      plugins:{legend:{display:false},tooltip:{
+        backgroundColor:'#16161b',titleColor:'#e8e8f0',bodyColor:'#55556a',
+        titleFont:{family:'JetBrains Mono',size:10},bodyFont:{family:'JetBrains Mono',size:9},
+        callbacks:{label:ctx=>` ${ctx.dataset.label}: ${ctx.parsed.y?.toFixed(1)} r/min`}
+      }}
+    }
+  });
+  updateChart();
+}
+
+function updateChart(){
+  if(!chartInstance)return;
+  const c=calc();
+
+  // Build planned reps/min curve — by 5-minute buckets across the hour
+  const buckets=12; // 12×5min = 60min
+  const planLabels=[], planData=[], minViableData=[];
+  const planCumReps=[0]; // cumulative reps at end of each bucket
+  let t=0;
+  // Simulate plan minute by minute
+  const repsAtTime=s=>{
+    if(s<=c.d1) return Math.floor(s/serDur(4,st.p1))*4;
+    if(s<=c.d1+c.d2) return c.s4*4+Math.floor((s-c.d1)/serDur(3,st.p2))*3;
+    if(s<=c.d1+c.d2+c.d3) return c.s4*4+c.s3*3+Math.floor((s-c.d1-c.d2)/serDur(2,st.p3))*2;
+    return c.s4*4+c.s3*3+c.s2*2+Math.floor((s-c.d1-c.d2-c.d3)/serDur(1,st.p4));
+  };
+
+  for(let b=1;b<=buckets;b++){
+    const tEnd=b*5*60, tStart=(b-1)*5*60;
+    const repEnd=Math.min(repsAtTime(tEnd),TARGET);
+    const repStart=repsAtTime(tStart);
+    const ratePerMin=(repEnd-repStart)/5;
+    planLabels.push(b*5+'min');
+    planData.push(+ratePerMin.toFixed(2));
+    // minimum viable: remaining reps / remaining minutes
+    const remReps=TARGET-repEnd;
+    const remMin=(TOTAL_TIME-tEnd)/60;
+    minViableData.push(remMin>0?+(remReps/remMin).toFixed(2):0);
+  }
+
+  // Real data from checkpoints
+  const realData=new Array(buckets).fill(null);
+  let prevReps=0, prevTime=0;
+  checkpoints.forEach(cp=>{
+    if(cp.done&&cp.reps!=null&&cp.time!=null){
+      const bucket=Math.min(Math.floor(cp.time/(5*60)),buckets-1);
+      const dt=(cp.time-prevTime)/60;
+      if(dt>0) realData[bucket]=+((cp.reps-prevReps)/dt).toFixed(2);
+      prevReps=cp.reps; prevTime=cp.time;
+    }
+  });
+
+  chartInstance.data.labels=planLabels;
+  chartInstance.data.datasets[0].data=planData;
+  chartInstance.data.datasets[1].data=realData;
+  chartInstance.data.datasets[2].data=minViableData;
+  chartInstance.update('none');
+}
+
+// ── CHRONO ─────────────────────────────────────────────────────────────────
+window.chronoStart=function(){
+  if(chronoState==='stopped') chronoElapsed=0;
+  chronoStartTs=Date.now()-chronoElapsed;
+  chronoState='running';
+  el('btnStart').disabled=true;
+  el('btnPause').disabled=false;
+  el('btnStop').disabled=false;
+  rafLoop(); pushState();
+};
+window.chronoPause=function(){
+  if(chronoState!=='running')return;
+  chronoElapsed=Date.now()-chronoStartTs;
+  chronoState='paused';
+  cancelAnimationFrame(chronoRaf);
+  el('btnStart').textContent='▶ RESUME';
+  el('btnStart').disabled=false;
+  el('btnPause').disabled=true;
+  renderChrono(chronoElapsed/1000);
+  pushState();
+};
+window.chronoStop=function(){
+  if(!confirm('Arrêter définitivement le chrono ?'))return;
+  chronoState='stopped'; chronoElapsed=0;
+  cancelAnimationFrame(chronoRaf);
+  el('btnStart').textContent='▶ START';
+  el('btnStart').disabled=false;
+  el('btnPause').disabled=true;
+  el('btnStop').disabled=true;
+  renderChrono(0); pushState();
+};
+
+function rafLoop(){
+  const elapsed=(Date.now()-chronoStartTs)/1000;
+  if(elapsed>=TOTAL_TIME){
+    chronoState='finished';
+    cancelAnimationFrame(chronoRaf);
+    renderChrono(TOTAL_TIME); el('btnStart').disabled=true; el('btnPause').disabled=true;
+    pushState(); return;
+  }
+  renderChrono(elapsed);
+  updateLiveIntel();
+  chronoRaf=requestAnimationFrame(rafLoop);
+}
+
+function renderChrono(elapsed){
+  const rem=Math.max(0,TOTAL_TIME-elapsed);
+  const m=Math.floor(rem/60),s=Math.floor(rem%60);
+  const disp=el('chronoDisplay');
+  disp.textContent=m+':'+(s+'').padStart(2,'0');
+  const pct=elapsed/TOTAL_TIME*100;
+  const fill=el('chronoFill');
+  fill.style.width=Math.min(100,pct)+'%';
+  fill.className='chrono-fill'+(pct>90?' danger':pct>75?' warn':'');
+  if(chronoState==='running') disp.className='chrono-display running';
+  else if(chronoState==='paused') disp.className='chrono-display paused';
+  else if(chronoState==='finished') disp.className='chrono-display finished';
+  else{disp.className='chrono-display stopped';disp.textContent='1:00:00';}
+}
+
+// ── QR ─────────────────────────────────────────────────────────────────────
+function generateQR(){
+  const viewUrl=window.location.href.replace('admin.html','view.html');
+  el('shareUrl').textContent=viewUrl;
+  const canvas=el('qrCanvas'), img=new Image();
+  img.crossOrigin='anonymous';
+  img.onload=()=>{const ctx=canvas.getContext('2d');ctx.clearRect(0,0,160,160);ctx.drawImage(img,0,0,160,160);};
+  img.src=`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(viewUrl)}`;
+}
+window.copyViewUrl=function(){
+  const url=el('shareUrl').textContent;
+  navigator.clipboard.writeText(url).then(()=>{el('shareUrl').style.color='var(--ok)';setTimeout(()=>el('shareUrl').style.color='var(--p1)',1500);});
+};
+
+// ── INIT ───────────────────────────────────────────────────────────────────
+// Auto-connect if PIN already passed before (session)
+// PIN overlay is shown by default; initApp is called after PIN success
+</script>
+</body>
+</html>
